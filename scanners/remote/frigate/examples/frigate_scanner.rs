@@ -8,7 +8,7 @@ use spdk_core::scanner::{DiscoveredOutput, Scanner as _};
 use spdk_wallet::client::{SpClient, SpendKey};
 
 const NETWORK: Network = Network::Signet;
-const FRIGATE_BACKEND_URL: &str = "100.81.213.115:50102";
+const FRIGATE_BACKEND_URL: &str = "https://frigate.2140.dev";
 // scan range settings
 const SCAN_START_HEIGHT: u32 = 326_000;
 const SCAN_END_HEIGHT: u32 = 326_595;

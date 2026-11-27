@@ -4,6 +4,7 @@ use bitcoin::absolute::Height;
 use bitcoin::secp256k1::{PublicKey, SecretKey};
 use bitcoin::{OutPoint, ScriptBuf, Transaction, TxOut, Txid, XOnlyPublicKey};
 use electrum_streaming_client::notification::Notification;
+use electrum_streaming_client::request::SpSubscribeStart;
 use electrum_streaming_client::{ElectrumScriptHash, Event, request};
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
@@ -62,10 +63,15 @@ impl FrigateScanner {
         range: std::ops::RangeInclusive<Height>,
         monitor_spent: bool,
     ) -> (Receiver<ScanResult>, Receiver<HashSet<OutPoint>>) {
+        let start = SpSubscribeStart::Range {
+            from: range.start().to_consensus_u32(),
+            to: range.end().to_consensus_u32(),
+        };
+
         let subscribe_params = request::SpSubscribe {
             scan_priv_key: self.b_scan,
             spend_pub_key: self.sp_receiver.receiving_code().m_pubkey(),
-            start_height: Some(range.start().to_consensus_u32()),
+            start: Some(start),
             labels: self.labels,
         };
 
@@ -85,7 +91,7 @@ impl FrigateScanner {
             let mut inspected_txids: HashMap<ElectrumScriptHash, HashSet<Txid>> = HashMap::new();
 
             match self.client.subscribe(subscribe_params).await {
-                Ok(sp_address) => info!("Subscribed to silent payments address {sp_address}"),
+                Ok(sub_resp) => info!("Subscribed to silent payments address {}", sub_resp.address),
                 Err(e) => {
                     error!("Unable to subscribe to silent payments: {e}");
                     return;
