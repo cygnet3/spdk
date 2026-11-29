@@ -110,36 +110,48 @@ impl ChainBackend for BlindbitBackend {
             .shared();
 
         let res = stream::iter(range)
-            .map(move |n| {
+            .filter_map(move |n| {
                 let client = client.clone();
                 let probe = probe.clone();
 
                 async move {
-                    let blkheight = Height::from_consensus(n)?;
-                    let source: TweakSource = match probe.clone().await.as_ref() {
-                        Ok(source) => *source,
-                        Err(e) => return Err(anyhow!("{e:#}")),
-                    };
-                    let tweaks = match source {
-                        TweakSource::CutThrough => {
-                            client.tweaks(blkheight, Some(dust_limit)).await?
-                        }
-                        TweakSource::FullIndex { with_dust } => {
-                            client
-                                .tweak_index(blkheight, with_dust.then_some(dust_limit))
-                                .await?
-                        }
-                    };
-                    let new_utxo_filter = client.filter_new_utxos(blkheight).await?;
-                    let spent_filter = client.filter_spent(blkheight).await?;
-                    let blkhash = new_utxo_filter.block_hash;
-                    Ok(Box::new(BlindbitV1BlockData {
-                        blkheight,
-                        blkhash,
-                        tweaks,
-                        new_utxo_filter: new_utxo_filter.into(),
-                        spent_filter: spent_filter.into(),
-                    }) as BoxedBlockData)
+                    // blindbit v1 never indexes the genesis block: its index
+                    // starts at height 1 and the tweak/filter endpoints hard-
+                    // error (500) for height 0. The genesis block provably
+                    // contains no silent-payment data (a single unspendable
+                    // coinbase output, no taproot, no tweaks), so skip it
+                    // instead of failing every 0..=tip rescan at its first
+                    // block.
+                    if n == 0 {
+                        return None;
+                    }
+                    Some(async move {
+                        let blkheight = Height::from_consensus(n)?;
+                        let source: TweakSource = match probe.clone().await.as_ref() {
+                            Ok(source) => *source,
+                            Err(e) => return Err(anyhow!("{e:#}")),
+                        };
+                        let tweaks = match source {
+                            TweakSource::CutThrough => {
+                                client.tweaks(blkheight, Some(dust_limit)).await?
+                            }
+                            TweakSource::FullIndex { with_dust } => {
+                                client
+                                    .tweak_index(blkheight, with_dust.then_some(dust_limit))
+                                    .await?
+                            }
+                        };
+                        let new_utxo_filter = client.filter_new_utxos(blkheight).await?;
+                        let spent_filter = client.filter_spent(blkheight).await?;
+                        let blkhash = new_utxo_filter.block_hash;
+                        Ok(Box::new(BlindbitV1BlockData {
+                            blkheight,
+                            blkhash,
+                            tweaks,
+                            new_utxo_filter: new_utxo_filter.into(),
+                            spent_filter: spent_filter.into(),
+                        }) as BoxedBlockData)
+                    })
                 }
             })
             .buffered(CONCURRENT_FILTER_REQUESTS);

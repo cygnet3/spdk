@@ -99,7 +99,10 @@ impl Scanner for SpScanner {
                     start_time.elapsed().as_secs()
                 ),
                 Err(e) => {
-                    warn!("Scan ended prematurely: {e}");
+                    warn!(
+                        "scan FAILED, aborted at first per-block error \
+                         (fail-fast; checkpointed blocks resume on the next scan tick): {e:#}"
+                    );
                     // Surface the failure to the consumer: a scan that did
                     // not complete must never look like a successful empty
                     // scan ("complete, 0 tweaks processed").
@@ -132,6 +135,11 @@ async fn process_block_data_stream(
             break;
         }
 
+        // Fail-fast (t_e93f85c2 fix step 4): any per-block fetch error aborts
+        // the scan immediately with that error — a range scan must never
+        // report success while any block in the range was not fetched and
+        // processed. Blocks already emitted act as the checkpoint; the next
+        // scan tick resumes from there.
         let blockdata = blockdata?;
         let blkhash = blockdata.blkhash();
         let blkheight = blockdata.blkheight();
@@ -339,4 +347,90 @@ pub fn output_key_to_secret_map(
         }
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+
+    use anyhow::anyhow;
+    use bitcoin::BlockHash;
+    use futures::stream;
+    use spdk_core::chain::ChainBackend;
+
+    use super::*;
+
+    static KEEP_SCANNING: AtomicBool = AtomicBool::new(true);
+
+    /// Backend whose range-fetch contract is never reached: the test stream
+    /// errors on its first item, before any backend call could happen.
+    struct NeverBackend;
+
+    #[async_trait::async_trait]
+    impl ChainBackend for NeverBackend {
+        fn get_block_data_for_range(
+            &self,
+            _range: RangeInclusive<Height>,
+            _dust_limit: Amount,
+            _with_cutthrough: bool,
+        ) -> Pin<Box<dyn Stream<Item = Result<BoxedBlockData>> + Send>> {
+            unimplemented!("first stream item errors before any backend use")
+        }
+
+        async fn detect_spent_outpoints(
+            &self,
+            _block_height: Height,
+            _block_hash: BlockHash,
+            _outpoints: HashSet<OutPoint>,
+        ) -> Result<HashSet<OutPoint>> {
+            unimplemented!("first stream item errors before any backend use")
+        }
+
+        async fn utxos(&self, _block_height: Height) -> Result<Vec<UtxoData>> {
+            unimplemented!("first stream item errors before any backend use")
+        }
+    }
+
+    /// Fix step 4 (`t_e93f85c2`): fail-fast — the first per-block error aborts
+    /// the scan and is returned as the scan's error, never swallowed into an
+    /// empty success.
+    #[tokio::test]
+    async fn first_per_block_error_aborts_the_scan_with_that_error() {
+        let (tx, mut rx) = channel(BUFFER_SIZE);
+        let backend: BoxedChainBackend = Box::new(NeverBackend);
+
+        let scan_sk = SecretKey::from_slice(&[0x01; 32]).unwrap();
+        let spend_sk = SecretKey::from_slice(&[0x02; 32]).unwrap();
+        let client = spdk_wallet::client::SpClient::new(
+            scan_sk,
+            spdk_wallet::client::SpendKey::Secret(spend_sk),
+            bitcoin::Network::Bitcoin,
+        )
+        .unwrap();
+
+        let failing_stream = stream::iter(vec![
+            Err(anyhow!("boom: block 1 unavailable")) as Result<BoxedBlockData>
+        ]);
+
+        let res = process_block_data_stream(
+            failing_stream,
+            backend,
+            tx,
+            scan_sk,
+            client.receiver(),
+            HashSet::new(),
+            &KEEP_SCANNING,
+        )
+        .await;
+
+        let err = res.expect_err("fail-fast: the per-block error must abort the scan");
+        assert!(
+            format!("{err:#}").contains("boom: block 1 unavailable"),
+            "the scan error must carry the underlying per-block error, got: {err:#}"
+        );
+        assert!(
+            rx.next().await.is_none(),
+            "no results may be emitted after the abort"
+        );
+    }
 }
