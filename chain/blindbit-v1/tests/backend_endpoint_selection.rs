@@ -17,7 +17,7 @@ use backend_blindbit_v1::BlindbitBackend;
 use bitcoin::Amount;
 use bitcoin::absolute::Height;
 use futures::StreamExt as _;
-use spdk_core::chain::ChainBackend as _;
+use spdk_core::chain::{BoxedBlockData, ChainBackend as _};
 use support::Route;
 
 const TWEAK: &str = "03419c05e3cf33db05aea9a162cf5cef8caa89f984d3fe40950d24bb01aa92d724";
@@ -32,10 +32,69 @@ fn info_body() -> String {
         .to_owned()
 }
 
-fn filter_body() -> String {
+fn filter_body_with_data(data: &str) -> String {
     format!(
-        "{{\"block_hash\":\"{BLOCK_HASH}\",\"block_height\":{HEIGHT},\"data\":\"00\",\"filter_type\":1}}"
+        "{{\"block_hash\":\"{BLOCK_HASH}\",\"block_height\":{HEIGHT},\"data\":\"{data}\",\"filter_type\":1}}"
     )
+}
+
+/// Serialized GCS filter whose leading BIP158 varint item count is `n`
+/// (single-byte varint, valid for n < 128).
+fn filter_body_with_count(n: u8) -> String {
+    filter_body_with_data(&format!("{n:02x}"))
+}
+
+fn filter_body() -> String {
+    // One tweak is served from the full index below, so the filter must
+    // agree: item count 1 (varint "01").
+    filter_body_with_count(1)
+}
+
+/// /info body of a cut-through-only server.
+fn cutthrough_info_body() -> String {
+    "{\"network\":\"regtest\",\"height\":15167,\"tweaks_only\":false,\
+     \"tweaks_full_basic\":false,\"tweaks_full_with_dust_filter\":false,\
+     \"tweaks_cut_through_with_dust_filter\":true}"
+        .to_owned()
+}
+
+/// Route set for the per-block filter/tweak consistency contract tests.
+fn consistency_routes(
+    info: String,
+    tweaks_body: &str,
+    tweak_index_body: &str,
+    new_utxos_data: &str,
+) -> Vec<(&'static str, Route)> {
+    vec![
+        ("/info", Route::Static(200, info)),
+        ("/tweaks", Route::Static(200, tweaks_body.to_owned())),
+        (
+            "/tweak-index",
+            Route::Static(200, tweak_index_body.to_owned()),
+        ),
+        (
+            "/filter/new-utxos",
+            Route::Static(200, filter_body_with_data(new_utxos_data)),
+        ),
+        (
+            "/filter/spent",
+            Route::Static(200, filter_body_with_data(new_utxos_data)),
+        ),
+    ]
+}
+
+/// Scan the single HEIGHT block against the given mock routes.
+async fn scan_one_block(
+    routes: Vec<(&'static str, Route)>,
+) -> (Vec<anyhow::Result<BoxedBlockData>>, Vec<String>) {
+    let (server, port) = support::spawn(routes);
+    let backend = BlindbitBackend::new(&format!("http://127.0.0.1:{port}")).expect("backend");
+    let range = Height::from_consensus(HEIGHT).unwrap()..=Height::from_consensus(HEIGHT).unwrap();
+    let items: Vec<anyhow::Result<BoxedBlockData>> = backend
+        .get_block_data_for_range(range, Amount::from_sat(600), true)
+        .collect()
+        .await;
+    (items, server.requests())
 }
 
 fn routes() -> Vec<(&'static str, Route)> {
@@ -129,5 +188,104 @@ async fn unsupported_server_configuration_fails_loudly() {
         errors[0].contains("no usable tweaks endpoint"),
         "error should explain the server's capability gap, got: {}",
         errors[0]
+    );
+}
+
+/// Card fix step 5, basic flavor, direction 1: the new-utxos filter carries
+/// taproot output items (N>0) but /tweak-index serves nothing — the scan
+/// must fail loudly, not silently scan a blind block.
+#[tokio::test]
+async fn basic_index_missing_tweaks_fails_loudly() {
+    let routes = consistency_routes(info_body(), "[]", "[]", "02");
+    let (items, _requests) = scan_one_block(routes).await;
+    let err = items[0]
+        .as_ref()
+        .err()
+        .expect("empty /tweak-index with non-empty filter must fail");
+    assert!(
+        err.to_string()
+            .contains("tweaks missing for block with taproot outputs"),
+        "unexpected error: {err:#}"
+    );
+}
+
+/// Card fix step 5, basic flavor, direction 2: /tweak-index serves tweaks
+/// but the new-utxos filter is empty (N=0) — inconsistent index data.
+#[tokio::test]
+async fn basic_index_extra_tweaks_fails_loudly() {
+    let routes = consistency_routes(info_body(), "[]", format!("[\"{TWEAK}\"]").as_str(), "00");
+    let (items, _requests) = scan_one_block(routes).await;
+    let err = items[0]
+        .as_ref()
+        .err()
+        .expect("tweaks without filter items must fail");
+    assert!(
+        err.to_string().contains("inconsistent index data"),
+        "unexpected error: {err:#}"
+    );
+}
+
+/// Cut-through flavor, direction 2: /tweaks serves tweaks while the filter
+/// is empty (N=0) — inconsistent, no ambiguity possible without filter items.
+#[tokio::test]
+async fn cutthrough_extra_tweaks_with_empty_filter_fails_loudly() {
+    let routes = consistency_routes(
+        cutthrough_info_body(),
+        format!("[\"{TWEAK}\"]").as_str(),
+        "[]",
+        "00",
+    );
+    let (items, _requests) = scan_one_block(routes).await;
+    let err = items[0]
+        .as_ref()
+        .err()
+        .expect("cut-through tweaks without filter items must fail");
+    assert!(
+        err.to_string().contains("inconsistent index data"),
+        "unexpected error: {err:#}"
+    );
+}
+
+/// Cut-through flavor, direction 1, liar backend: /tweaks is empty while the
+/// filter has items — ambiguous (could be all-dust), resolved by the
+/// /tweak-index cross-check, which here finds tweaks: the backend lied about
+/// its cut-through capability.
+#[tokio::test]
+async fn cutthrough_empty_cross_check_catches_capability_liar() {
+    let routes = consistency_routes(
+        cutthrough_info_body(),
+        "[]",
+        format!("[\"{TWEAK}\"]").as_str(),
+        "02",
+    );
+    let (items, requests) = scan_one_block(routes).await;
+    let err = items[0]
+        .as_ref()
+        .err()
+        .expect("empty /tweaks with non-empty filter must be cross-checked");
+    assert!(
+        err.to_string().contains("backend lying about capabilities"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        requests.iter().any(|r| r.starts_with("/tweak-index")),
+        "the /tweak-index cross-check must have been consulted; requests: {requests:?}"
+    );
+}
+
+/// Cut-through flavor, direction 1, honest all-dust block: /tweaks empty,
+/// filter has items, /tweak-index cross-check is empty too — every taproot
+/// output of the block is dust; this is legitimate and must NOT fail.
+#[tokio::test]
+async fn cutthrough_all_dust_block_is_legitimate() {
+    let routes = consistency_routes(cutthrough_info_body(), "[]", "[]", "02");
+    let (items, _requests) = scan_one_block(routes).await;
+    let block = items[0]
+        .as_ref()
+        .unwrap_or_else(|e| panic!("all-dust block must scan clean: {e:#}"));
+    assert_eq!(
+        block.tweaks().len(),
+        0,
+        "no tweaks expected for all-dust block"
     );
 }

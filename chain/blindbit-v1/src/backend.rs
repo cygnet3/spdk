@@ -3,9 +3,12 @@ use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use bitcoin::absolute::Height;
+use bitcoin::consensus::Decodable as _;
+use bitcoin::consensus::encode::VarInt;
+use bitcoin::secp256k1::PublicKey;
 use bitcoin::{Amount, BlockHash, OutPoint, Txid};
 use futures::future::Shared;
 use futures::{FutureExt as _, Stream, StreamExt as _, stream};
@@ -143,6 +146,9 @@ impl ChainBackend for BlindbitBackend {
                         };
                         let new_utxo_filter = client.filter_new_utxos(blkheight).await?;
                         let spent_filter = client.filter_spent(blkheight).await?;
+                        let filter_n = filter_item_count(&new_utxo_filter.data.0)?;
+                        assert_tweaks_match_filter(&client, source, blkheight, &tweaks, filter_n)
+                            .await?;
                         let blkhash = new_utxo_filter.block_hash;
                         Ok(Box::new(BlindbitV1BlockData {
                             blkheight,
@@ -194,4 +200,100 @@ impl ChainBackend for BlindbitBackend {
             .map(TryInto::try_into)
             .collect()
     }
+}
+
+/// Per-block filter/tweaks consistency: the leading BIP158 varint of a
+/// serialized GCS filter is the item count N. The new-utxos filter counts
+/// ALL taproot outputs of the block, so it constrains what the tweak index
+/// may legitimately contain.
+async fn assert_tweaks_match_filter(
+    client: &BlindbitClient,
+    source: TweakSource,
+    blkheight: Height,
+    tweaks: &[PublicKey],
+    filter_n: u64,
+) -> Result<()> {
+    match source {
+        TweakSource::FullIndex { with_dust: false } => {
+            // Basic full index serves no dust filtering: filter items and
+            // tweak-index entries must agree exactly, both directions.
+            if filter_n > 0 && tweaks.is_empty() {
+                bail!(
+                    "tweaks missing for block with taproot outputs: \
+                     block {blkheight} new-utxos filter has {filter_n} items but /tweak-index returned 0"
+                );
+            }
+            if filter_n == 0 && !tweaks.is_empty() {
+                bail!(
+                    "inconsistent index data: block {blkheight} /tweak-index \
+                     returned {} tweaks but the new-utxos filter is empty",
+                    tweaks.len()
+                );
+            }
+        }
+        TweakSource::FullIndex { with_dust: true } => {
+            if filter_n == 0 && !tweaks.is_empty() {
+                bail!(
+                    "inconsistent index data: block {blkheight} /tweak-index \
+                     returned {} tweaks but the new-utxos filter is empty",
+                    tweaks.len()
+                );
+            }
+            // Dust-filtered index: an empty result on a filter with items is
+            // AMBIGUOUS — every taproot output below the dust limit is
+            // legitimate (the filter counts ALL taproot outputs). Resolve by
+            // fetching the UNFILTERED index for that single block: non-empty
+            // -> just dust, continue; empty -> real contradiction, the
+            // backend is lying about its capabilities.
+            if filter_n > 0 && tweaks.is_empty() {
+                let cross_check = client.tweak_index(blkheight, None).await?;
+                if !cross_check.is_empty() {
+                    bail!(
+                        "backend lying about capabilities: /tweak-index \
+                         (dust-filtered) returned 0 tweaks for block {blkheight} \
+                         but the unfiltered /tweak-index returned {}",
+                        cross_check.len()
+                    );
+                }
+            }
+        }
+        TweakSource::CutThrough => {
+            if filter_n == 0 && !tweaks.is_empty() {
+                bail!(
+                    "inconsistent index data: block {blkheight} /tweaks \
+                     (cut-through) returned {} tweaks but the new-utxos filter is empty",
+                    tweaks.len()
+                );
+            }
+            // A cut-through empty result on a filter with items is AMBIGUOUS:
+            // an all-dust block is legitimate (the filter counts ALL taproot
+            // outputs, cut-through dust-filters), so hard-erroring here would
+            // let dust spam DoS scanning. Resolve by fetching /tweak-index
+            // for that single block: non-empty -> just dust, continue; empty
+            // -> real contradiction, the backend is lying about its
+            // capabilities.
+            if filter_n > 0 && tweaks.is_empty() {
+                let cross_check = client.tweak_index(blkheight, None).await?;
+                if !cross_check.is_empty() {
+                    bail!(
+                        "backend lying about capabilities: /tweaks \
+                         (cut-through) returned 0 tweaks for block {blkheight} \
+                         but /tweak-index returned {}",
+                        cross_check.len()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decode the leading BIP158 varint of a serialized GCS filter: it is the
+/// item count N of the filter. A filter with no items at all serializes as
+/// a single zero byte, so any valid filter carries at least this varint.
+fn filter_item_count(data: &[u8]) -> Result<u64> {
+    let mut cursor = std::io::Cursor::new(data);
+    let VarInt(n) = VarInt::consensus_decode_from_finite_reader(&mut cursor)
+        .context("failed to decode BIP158 filter item-count varint")?;
+    Ok(n)
 }

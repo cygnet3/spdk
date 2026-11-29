@@ -30,7 +30,7 @@ fn info_body() -> String {
 
 fn filter_body() -> String {
     format!(
-        "{{\"block_hash\":\"{BLOCK_HASH}\",\"block_height\":{HEIGHT},\"data\":\"00\",\"filter_type\":1}}"
+        "{{\"block_hash\":\"{BLOCK_HASH}\",\"block_height\":{HEIGHT},\"data\":\"01\",\"filter_type\":1}}"
     )
 }
 
