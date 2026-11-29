@@ -18,7 +18,7 @@ crate-type = ["lib"]
 [features]
 default = ["encode", "sending", "receiving"]
 encode = ["dep:bech32"]
-sending = ["dep:bitcoin_hashes", "dep:hex", "encode"]
+sending = ["dep:bitcoin_hashes", "dep:hex", "dep:k256", "encode"]
 receiving = ["dep:bitcoin_hashes", "dep:hex", "encode"]
 
 [dependencies]
@@ -26,6 +26,8 @@ secp256k1.workspace = true
 hex = { workspace = true, optional = true }
 bech32 = { workspace = true, optional = true }
 bitcoin_hashes = { workspace = true, optional = true }
+# Rust Crypto crate used to avoid [the intermediate-zero `add_tweak` failure](https://github.com/cygnet3/spdk/issues/123)
+k256 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
 
 [dev-dependencies]
 rust-bip39 = { version = "1.0.0", features = ["rand"] }
