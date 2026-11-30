@@ -248,28 +248,31 @@ impl Receiver {
             let t_n: SecretKey = calculate_t_n(ecdh_shared_secret, n)?;
             let P_n: PublicKey = calculate_P_n(&self.spend_pubkey, t_n.into())?;
             let P_n_xonly = P_n.x_only_public_key().0;
-            if pubkeys_to_check.iter().any(|p| p.eq(&P_n_xonly)) {
-                n_found += 1;
-                found.entry(None).or_default().insert(P_n_xonly, t_n.into());
-            } else {
+            'outer: for &output_key in pubkeys_to_check {
+                // first, check the non-label case
+                if output_key == P_n_xonly {
+                    n_found += 1;
+                    found.entry(None).or_default().insert(P_n_xonly, t_n.into());
+                    break 'outer;
+                }
+
+                // next, check all labeled cases
                 // We subtract P_n from each outputs to check and see if match a public key in our
                 // label list
-                'outer: for p in pubkeys_to_check {
-                    let even_output = p.public_key(Parity::Even);
-                    let odd_output = p.public_key(Parity::Odd);
-                    let even_diff = even_output.combine(&P_n.negate(&secp))?;
-                    let odd_diff = odd_output.combine(&P_n.negate(&secp))?;
+                let even_output = output_key.public_key(Parity::Even);
+                let odd_output = output_key.public_key(Parity::Odd);
+                let even_diff = even_output.combine(&P_n.negate(&secp))?;
+                let odd_diff = odd_output.combine(&P_n.negate(&secp))?;
 
-                    for diff in [even_diff, odd_diff] {
-                        if let Some(label) = self.labels.get(&diff) {
-                            n_found += 1;
-                            let t_n_label = t_n.add_tweak(label.as_inner())?;
-                            found
-                                .entry(Some(label.clone()))
-                                .or_default()
-                                .insert(*p, t_n_label.into());
-                            break 'outer;
-                        }
+                for diff in [even_diff, odd_diff] {
+                    if let Some(label) = self.labels.get(&diff) {
+                        n_found += 1;
+                        let t_n_label = t_n.add_tweak(label.as_inner())?;
+                        found
+                            .entry(Some(label.clone()))
+                            .or_default()
+                            .insert(output_key, t_n_label.into());
+                        break 'outer;
                     }
                 }
             }
