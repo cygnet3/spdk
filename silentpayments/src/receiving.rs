@@ -331,8 +331,24 @@ impl Receiver {
 }
 
 #[cfg(test)]
+#[expect(clippy::similar_names)]
 mod tests {
+    use secp256k1::{All, PublicKey, Secp256k1, SecretKey};
+
     use super::Label;
+    use crate::receiving::Receiver;
+    use crate::sending::generate_recipient_pubkeys;
+    use crate::utils::OutPoint;
+    use crate::utils::receiving::{calculate_ecdh_shared_secret, calculate_tweak_data};
+    use crate::utils::sending::calculate_partial_secret;
+    use crate::{Network, SilentPaymentCode, SpVersion};
+
+    fn create_keypair(sk_bytes: [u8; 32], secp: &Secp256k1<All>) -> (SecretKey, PublicKey) {
+        let sk = SecretKey::from_slice(&sk_bytes).unwrap();
+        let pk = PublicKey::from_secret_key(secp, &sk);
+
+        (sk, pk)
+    }
 
     #[test]
     fn string_to_label_success() {
@@ -352,5 +368,67 @@ mod tests {
         // Not 32B
         let s: String = "deadbeef".to_owned();
         Label::try_from(s).unwrap_err();
+    }
+
+    #[test]
+    fn scan_transaction_with_duplicate_k_values() {
+        let secp = Secp256k1::new();
+
+        let (sender_sk, sender_pk) = create_keypair([1u8; 32], &secp);
+        let (receiver_scan_sk, receiver_scan_pk) = create_keypair([2u8; 32], &secp);
+        let (_, receiver_spend_pk) = create_keypair([3u8; 32], &secp);
+
+        let outpoint = OutPoint::from_txid_bytes_and_vout([14u8; 32], 0);
+
+        // create receiver struct and add a label
+        let change_label = Label::new(receiver_scan_sk, 0);
+        let label = Label::new(receiver_scan_sk, 1);
+        let mut receiver = Receiver::new(
+            SpVersion::ZERO,
+            receiver_scan_pk,
+            receiver_spend_pk,
+            change_label,
+            Network::Mainnet,
+        )
+        .unwrap();
+        receiver.add_label(label.clone()).unwrap();
+
+        // 2 addresses for the receiver: un-labeled and labeled
+        let unlabeled_addr = receiver.receiving_code();
+        let labeled_addr: SilentPaymentCode = receiver.receiving_code_for_label(&label).unwrap();
+
+        // Sender produces two k = 0 outputs that we will end up using in the same transaction.
+        // note: as the `generate_recipient_pubkeys` doc suggests, this function should only be
+        // called once per transaction, with both addresses supplied in the recipients vec.
+        // In this case, we're ignoring this directive.
+        let partial_secret = calculate_partial_secret(&[(sender_sk, false)], &[outpoint]).unwrap();
+        let output_k0_nolabel = generate_recipient_pubkeys([unlabeled_addr], partial_secret)
+            .unwrap()[&unlabeled_addr][0];
+        let output_k0_label =
+            generate_recipient_pubkeys([labeled_addr], partial_secret).unwrap()[&labeled_addr][0];
+
+        let tweak_data = calculate_tweak_data(&[&sender_pk], &[outpoint]).unwrap();
+        let shared_secret = calculate_ecdh_shared_secret(&tweak_data, &receiver_scan_sk);
+
+        // Put the no-label k = 0 output before the labeled k = 0 output and scan the transaction
+        let scan_result_1 = receiver
+            .scan_transaction(&shared_secret, &[output_k0_nolabel, output_k0_label])
+            .unwrap();
+
+        // We're scanning the transaction based on the ordering of the output pubkey list.
+        // Since the labelled output is before the no-label output, it takes presedence.
+        assert!(scan_result_1.contains_key(&None));
+        assert!(!scan_result_1.contains_key(&Some(label.clone())));
+        assert!(scan_result_1[&None].contains_key(&output_k0_nolabel));
+
+        // Next, we put the labeled k = 0 output before the unlabeled k = 0 output
+        let scan_result_2 = receiver
+            .scan_transaction(&shared_secret, &[output_k0_label, output_k0_nolabel])
+            .unwrap();
+
+        // This time, we should find the labeled output, and not find the unlabeled one
+        assert!(!scan_result_2.contains_key(&None));
+        assert!(scan_result_2.contains_key(&Some(label.clone())));
+        assert!(scan_result_2[&Some(label.clone())].contains_key(&output_k0_label));
     }
 }
