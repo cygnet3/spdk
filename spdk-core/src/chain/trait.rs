@@ -17,8 +17,8 @@ pub type BoxedChainBackend = Box<dyn ChainBackend + Send + Sync>;
 
 #[async_trait]
 pub trait ChainBackend {
-    fn get_block_data_for_range(
-        &self,
+    async fn get_block_data_for_range(
+        &mut self,
         range: RangeInclusive<Height>,
         dust_limit: Amount,
         with_cutthrough: bool,
