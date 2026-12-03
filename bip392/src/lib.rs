@@ -93,20 +93,20 @@ pub enum DescriptorSpendKey {
 }
 
 impl Sp {
-    fn from_encoded(origin: Option<bip32::KeySource>, key: SpKey) -> Self {
-        Sp {
+    const fn from_encoded(origin: Option<bip32::KeySource>, key: SpKey) -> Self {
+        Self {
             inner: SpInner::Encoded { origin, key },
         }
     }
 
     /// Creates a new `Sp` descriptor from an encoded `spscan` or `spspend` key.
-    pub fn from_sp_key(key: SpKey) -> Self {
+    pub const fn from_sp_key(key: SpKey) -> Self {
         Self::from_encoded(None, key)
     }
 
     /// Creates a new `Sp` descriptor from a private scan key and a spend key.
     pub fn from_keys(scan: DescriptorSecretKey, spend: DescriptorSpendKey) -> Result<Self, Error> {
-        Ok(Sp {
+        Ok(Self {
             inner: SpInner::TwoKey(Box::new(TwoKey::new(scan, spend)?)),
         })
     }
@@ -195,7 +195,7 @@ impl TwoKey {
                 spend_pubkey = derive_pubkey(&secp, desc)?;
                 spend_secret = None;
             }
-        };
+        }
         // let (spend_secret, spend_pubkey) = materialize_spend(&secp, &spend)?;
         Ok(Self {
             scan,
@@ -206,23 +206,23 @@ impl TwoKey {
         })
     }
 
-    fn scan(&self) -> &DescriptorSecretKey {
+    const fn scan(&self) -> &DescriptorSecretKey {
         &self.scan
     }
 
-    fn spend(&self) -> &DescriptorSpendKey {
+    const fn spend(&self) -> &DescriptorSpendKey {
         &self.spend
     }
 
-    fn scan_secret(&self) -> SecretKey {
+    const fn scan_secret(&self) -> SecretKey {
         self.scan_secret
     }
 
-    fn spend_secret(&self) -> Option<SecretKey> {
+    const fn spend_secret(&self) -> Option<SecretKey> {
         self.spend_secret
     }
 
-    fn spend_pubkey(&self) -> PublicKey {
+    const fn spend_pubkey(&self) -> PublicKey {
         self.spend_pubkey
     }
 }
@@ -262,7 +262,7 @@ fn derive_pubkey<C: secp256k1::Verification>(
             }
             if descriptor_pubkey.has_hardened_step() {
                 return Err(Error::Unexpected(
-                    "sp() public spend key cannot use a hardened derivation step".to_string(),
+                    "sp() public spend key cannot use a hardened derivation step".to_owned(),
                 ));
             }
             xpub.xkey
@@ -276,7 +276,7 @@ fn derive_pubkey<C: secp256k1::Verification>(
             }
             SinglePubKey::FullKey(full) => Ok(full.inner),
             SinglePubKey::XOnly(_) => Err(Error::Unexpected(
-                "sp() spend key must be compressed".to_string(),
+                "sp() spend key must be compressed".to_owned(),
             )),
         },
     }
@@ -289,15 +289,15 @@ fn split_key_origin(s: &str) -> Result<(&str, Option<bip32::KeySource>), Error> 
     }
     let (origin, key) = s[1..]
         .split_once(']')
-        .ok_or_else(|| Error::Unexpected("sp() key origin is missing closing ']'".to_string()))?;
+        .ok_or_else(|| Error::Unexpected("sp() key origin is missing closing ']'".to_owned()))?;
     if key.is_empty() {
         return Err(Error::Unexpected(
-            "sp() key origin is not followed by a key".to_string(),
+            "sp() key origin is not followed by a key".to_owned(),
         ));
     }
     if key.contains(']') {
         return Err(Error::Unexpected(
-            "sp() key expression contains multiple origins".to_string(),
+            "sp() key expression contains multiple origins".to_owned(),
         ));
     }
 
@@ -331,15 +331,15 @@ fn write_key_origin(f: &mut impl fmt::Write, origin: &bip32::KeySource) -> fmt::
 impl fmt::Display for DescriptorSpendKey {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            DescriptorSpendKey::Public(pk) => fmt::Display::fmt(pk, f),
-            DescriptorSpendKey::Private(sk) => fmt::Display::fmt(sk, f),
+            Self::Public(pk) => fmt::Display::fmt(pk, f),
+            Self::Private(sk) => fmt::Display::fmt(sk, f),
         }
     }
 }
 
 impl fmt::Display for Sp {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        use fmt::Write;
+        use fmt::Write as _;
         let mut wrapped_f = checksum::Formatter::new(f);
         match &self.inner {
             SpInner::Encoded { origin, key } => {
@@ -380,25 +380,25 @@ impl Sp {
                 // Single-argument form: spscan or spspend, optionally with a key origin.
                 if first.n_children() > 0 {
                     return Err(Error::Unexpected(
-                        "sp() single-argument form expects an spscan or spspend key".to_string(),
+                        "sp() single-argument form expects an spscan or spspend key".to_owned(),
                     ));
                 }
                 let (key_str, origin) = split_key_origin(first.name())?;
                 let key = SpKey::from_str(key_str).map_err(Error::SpKey)?;
-                Ok(Sp::from_encoded(origin, key))
+                Ok(Self::from_encoded(origin, key))
             }
             2 => {
                 // Two-argument form: private scan key, then spend key.
                 let second = children.next().unwrap();
                 if first.n_children() > 0 {
                     return Err(Error::Unexpected(
-                        "sp() scan key must be a single private key".to_string(),
+                        "sp() scan key must be a single private key".to_owned(),
                     ));
                 }
                 let scan = DescriptorSecretKey::from_str(first.name())
                     .map_err(|e| Error::Unexpected(format!("sp() scan key: {e}")))?;
                 let spend = parse_spend_key(second)?;
-                Sp::from_keys(scan, spend)
+                Self::from_keys(scan, spend)
             }
             _ => unreachable!("verify_toplevel checked 1..=2"),
         }
@@ -408,17 +408,16 @@ impl Sp {
 fn parse_spend_key(node: expression::TreeIterItem) -> Result<DescriptorSpendKey, Error> {
     if node.n_children() > 0 {
         return Err(Error::Unexpected(
-            "sp() spend key must be a single key expression".to_string(),
+            "sp() spend key must be a single key expression".to_owned(),
         ));
     }
 
-    match DescriptorSecretKey::from_str(node.name()) {
-        Ok(sk) => Ok(DescriptorSpendKey::Private(sk)),
-        Err(_) => {
-            let pk = DescriptorPublicKey::from_str(node.name())
-                .map_err(|e| Error::Unexpected(format!("sp() spend key: {e}")))?;
-            Ok(DescriptorSpendKey::Public(pk))
-        }
+    if let Ok(sk) = DescriptorSecretKey::from_str(node.name()) {
+        Ok(DescriptorSpendKey::Private(sk))
+    } else {
+        let pk = DescriptorPublicKey::from_str(node.name())
+            .map_err(|e| Error::Unexpected(format!("sp() spend key: {e}")))?;
+        Ok(DescriptorSpendKey::Public(pk))
     }
 }
 

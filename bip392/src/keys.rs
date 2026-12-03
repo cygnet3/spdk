@@ -50,19 +50,15 @@ pub enum SpKeyError {
 impl fmt::Display for SpKeyError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            SpKeyError::Bech32(e) => write!(f, "bech32 error: {}", e),
-            SpKeyError::InvalidHrp(hrp) => write!(f, "invalid HRP: {}", hrp),
-            SpKeyError::InvalidVersion(v) => {
-                write!(f, "invalid silent payment version: {} (expected 0)", v)
+            Self::Bech32(e) => write!(f, "bech32 error: {e}"),
+            Self::InvalidHrp(hrp) => write!(f, "invalid HRP: {hrp}"),
+            Self::InvalidVersion(v) => {
+                write!(f, "invalid silent payment version: {v} (expected 0)")
             }
-            SpKeyError::InvalidPayloadLength { expected, actual } => {
-                write!(
-                    f,
-                    "invalid payload length: {} (expected {})",
-                    actual, expected
-                )
+            Self::InvalidPayloadLength { expected, actual } => {
+                write!(f, "invalid payload length: {actual} (expected {expected})")
             }
-            SpKeyError::InvalidKeys(e) => write!(f, "Failed to parse key: {}", e),
+            Self::InvalidKeys(e) => write!(f, "Failed to parse key: {e}"),
         }
     }
 }
@@ -82,18 +78,18 @@ pub enum SpKey {
 
 impl SpKey {
     /// Returns the scan private key.
-    pub fn scan_privkey(&self) -> SecretKey {
+    pub const fn scan_privkey(&self) -> SecretKey {
         match self {
-            SpKey::Scan(k) => k.scan_key,
-            SpKey::Spend(k) => k.scan_key,
+            Self::Scan(k) => k.scan_key,
+            Self::Spend(k) => k.scan_key,
         }
     }
 
     /// Returns the network this key is for.
-    pub fn network(&self) -> SpNetwork {
+    pub const fn network(&self) -> SpNetwork {
         match self {
-            SpKey::Scan(k) => k.network,
-            SpKey::Spend(k) => k.network,
+            Self::Scan(k) => k.network,
+            Self::Spend(k) => k.network,
         }
     }
 }
@@ -101,8 +97,8 @@ impl SpKey {
 impl fmt::Display for SpKey {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            SpKey::Scan(k) => fmt::Display::fmt(k, f),
-            SpKey::Spend(k) => fmt::Display::fmt(k, f),
+            Self::Scan(k) => fmt::Display::fmt(k, f),
+            Self::Spend(k) => fmt::Display::fmt(k, f),
         }
     }
 }
@@ -147,7 +143,7 @@ impl FromStr for SpKey {
                     .map_err(|e| SpKeyError::InvalidKeys(e.to_string()))?;
                 let spend_key = PublicKey::from_slice(&payload[32..])
                     .map_err(|e| SpKeyError::InvalidKeys(e.to_string()))?;
-                Ok(SpKey::Scan(SpScanKey {
+                Ok(Self::Scan(SpScanKey {
                     scan_key,
                     spend_key,
                     network,
@@ -169,7 +165,7 @@ impl FromStr for SpKey {
                     .map_err(|e| SpKeyError::InvalidKeys(e.to_string()))?;
                 let spend_key = SecretKey::from_slice(&payload[32..])
                     .map_err(|e| SpKeyError::InvalidKeys(e.to_string()))?;
-                Ok(SpKey::Spend(SpSpendKey {
+                Ok(Self::Spend(SpSpendKey {
                     scan_key,
                     spend_key,
                     network,
@@ -195,7 +191,7 @@ pub struct SpScanKey {
 }
 
 impl SpScanKey {
-    fn hrp(&self) -> &str {
+    const fn hrp(&self) -> &str {
         match self.network {
             SpNetwork::Mainnet => SPSCAN_MAINNET_HRP,
             SpNetwork::Testnet | SpNetwork::Regtest => SPSCAN_TESTNET_HRP,
@@ -236,7 +232,7 @@ pub struct SpSpendKey {
 }
 
 impl SpSpendKey {
-    fn hrp(&self) -> &str {
+    const fn hrp(&self) -> &str {
         match self.network {
             SpNetwork::Mainnet => SPSPEND_MAINNET_HRP,
             SpNetwork::Testnet | SpNetwork::Regtest => SPSPEND_TESTNET_HRP,
