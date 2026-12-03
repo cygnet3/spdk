@@ -1,4 +1,5 @@
 //! Sending utility functions.
+
 use secp256k1::constants::SECRET_KEY_SIZE;
 use secp256k1::ecdh::shared_secret_point;
 use secp256k1::{PublicKey, Secp256k1, SecretKey};
@@ -108,23 +109,85 @@ fn get_a_sum_secret_keys(input: &[(SecretKey, bool)]) -> Result<SecretKey> {
 
     let secp = secp256k1::Secp256k1::new();
 
-    let mut negated_keys: Vec<SecretKey> = vec![];
-
+    /* Use `k256::Scalar` arithmetic to compute the full sum modulo $n$ first, then check if the
+    final sum is zero. This avoids the intermediate-zero"bad tweak" error that occurs
+    with `secp256k1::add_tweak` when partial sums hit zero even though the overall sum is
+    non-zero (e.g. $A + (-A) + A = A$ ). */
+    let mut sum = k256::Scalar::ZERO;
     for (key, is_taproot) in input {
         let (_, parity) = key.x_only_public_key(&secp);
 
+        /* Convert `secp256k1::SecretKey` to `k256::Scalar` (reduced mod $n$). */
+        /* Each private key from `SecretKey::from_slice` is guaranteed to be a valid, non-zero
+        scalar in range $[1, n)$, so every individual addition operand is non-zero; only the
+        running total may wrap to zero, which is allowed. */
+        let sk_bytes: [u8; 32] = key.secret_bytes();
+        let mut scalar: k256::Scalar = <k256::Scalar as k256::elliptic_curve::ops::Reduce<
+            k256::FieldBytes,
+        >>::reduce(&k256::FieldBytes::from(sk_bytes));
+
+        // Negate for taproot inputs with odd parity.
         if *is_taproot && parity == secp256k1::Parity::Odd {
-            negated_keys.push(key.negate());
-        } else {
-            negated_keys.push(*key);
+            scalar = -scalar;
         }
+
+        // Add to the running sum (modular addition wraps around $n$ automatically).
+        sum += scalar;
     }
 
-    let (head, tail) = negated_keys.split_first().expect("input is non-empty");
+    // Convert the summed scalar back to a `secp256k1::SecretKey`.
+    let sum_bytes: [u8; 32] = sum.to_bytes().into();
 
-    let result: SecretKey = tail
-        .iter()
-        .try_fold(*head, |acc, &item| acc.add_tweak(&item.into()))?;
+    SecretKey::from_slice(&sum_bytes)
+        // TODO Can this mess with constant-time? (Previous conversion did this anyway.)
+        .map_err(|_| secp256k1::Error::InvalidTweak.into())
+}
+#[cfg(test)]
+mod tests {
+    use secp256k1::SecretKey;
 
-    Ok(result)
+    use super::*;
+
+    const A_SCALAR_HEX: &str = "a6df6a0bb448992a301df4258e06a89fe7cf7146f59ac3bd5ff26083acb22ceb";
+    const MINUS_A_SCALAR_HEX: &str =
+        "592095f44bb766d5cfe20bda71f9575ed2df6b9fb9addc7e5fdffe0923841456";
+
+    #[test]
+    fn full_sum_is_nonzero_with_three_inputs() {
+        // Minimal case from issue #123: keys [A, -A, A].
+        // Full sum = A + (-A) + A = A != 0, so this must succeed.
+        let A = SecretKey::from_slice(&hex::decode(A_SCALAR_HEX).unwrap()).unwrap();
+        let minus_A = SecretKey::from_slice(&hex::decode(MINUS_A_SCALAR_HEX).unwrap()).unwrap();
+
+        let input_keys = [(A, false), (minus_A, false), (A, false)];
+        let result = get_a_sum_secret_keys(&input_keys);
+        assert!(
+            result.is_ok(),
+            "expected Ok for [A, -A, A], got {:?}",
+            result
+        );
+
+        // The full sum must equal A, i.e. the returned key matches A's bytes.
+        assert_eq!(result.unwrap().secret_bytes(), A.secret_bytes());
+    }
+
+    #[test]
+    fn sum_of_two_cancels_to_zero_errors() {
+        // Keys [A, -A] cancel exactly; final sum is zero → must error.
+        let A = SecretKey::from_slice(&hex::decode(A_SCALAR_HEX).unwrap()).unwrap();
+        let minus_A = SecretKey::from_slice(&hex::decode(MINUS_A_SCALAR_HEX).unwrap()).unwrap();
+
+        let input_keys = [(A, false), (minus_A, false)];
+        let result = get_a_sum_secret_keys(&input_keys);
+        assert!(result.is_err(), "expected error when sum cancels to zero");
+    }
+
+    #[test]
+    fn single_key_is_valid() {
+        // Single key A: sum = A != 0 → Ok.
+        let A = SecretKey::from_slice(&hex::decode(A_SCALAR_HEX).unwrap()).unwrap();
+        let input_keys = [(A, false)];
+        let result = get_a_sum_secret_keys(&input_keys);
+        assert!(result.is_ok());
+    }
 }
