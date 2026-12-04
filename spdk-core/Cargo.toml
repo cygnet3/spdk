@@ -9,12 +9,12 @@ repository.workspace = true
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-anyhow.workspace = true
 async-trait.workspace = true
 bitcoin.workspace = true
 futures.workspace = true
 serde.workspace = true
 silentpayments.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
