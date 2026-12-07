@@ -247,12 +247,12 @@ async fn assert_tweaks_match_filter(
             // backend is lying about its capabilities.
             if filter_n > 0 && tweaks.is_empty() {
                 let cross_check = client.tweak_index(blkheight, None).await?;
-                if !cross_check.is_empty() {
+                if cross_check.is_empty() {
                     bail!(
                         "backend lying about capabilities: /tweak-index \
                          (dust-filtered) returned 0 tweaks for block {blkheight} \
-                         but the unfiltered /tweak-index returned {}",
-                        cross_check.len()
+                         and the unfiltered /tweak-index returned 0 though the \
+                         new-utxos filter has {filter_n} items"
                     );
                 }
             }
@@ -265,21 +265,28 @@ async fn assert_tweaks_match_filter(
                     tweaks.len()
                 );
             }
-            // A cut-through empty result on a filter with items is AMBIGUOUS:
-            // an all-dust block is legitimate (the filter counts ALL taproot
-            // outputs, cut-through dust-filters), so hard-erroring here would
-            // let dust spam DoS scanning. Resolve by fetching /tweak-index
-            // for that single block: non-empty -> just dust, continue; empty
-            // -> real contradiction, the backend is lying about its
-            // capabilities.
+            // Cut-through serves only the SP-relevant, unspent-at-tip subset
+            // of the block's tweaks: a block whose taproot outputs are all
+            // already spent at tip (or below the dust limit) legitimately
+            // yields an EMPTY /tweaks while the new-utxos filter and the
+            // block-level /tweak-index still show the outputs. Empty
+            // cut-through on a filter with items is therefore never an error
+            // by itself — resolve it against the block-level /tweak-index:
+            // non-empty -> the block IS indexed, cut-through just cut every
+            // tweak away, continue; empty -> the filter counts taproot
+            // outputs the index does not know about, the backend is lying
+            // about its capabilities. (Rig t_addefa49: this check used to
+            // bail on the NON-empty cross-check, fail-fast on every healthy
+            // block with no surviving SP tweaks, and wedge fresh-wallet
+            // birth scans at the first such block forever.)
             if filter_n > 0 && tweaks.is_empty() {
                 let cross_check = client.tweak_index(blkheight, None).await?;
-                if !cross_check.is_empty() {
+                if cross_check.is_empty() {
                     bail!(
                         "backend lying about capabilities: /tweaks \
                          (cut-through) returned 0 tweaks for block {blkheight} \
-                         but /tweak-index returned {}",
-                        cross_check.len()
+                         and /tweak-index returned 0 though the new-utxos \
+                         filter has {filter_n} items"
                     );
                 }
             }

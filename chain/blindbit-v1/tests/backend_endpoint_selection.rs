@@ -246,23 +246,46 @@ async fn cutthrough_extra_tweaks_with_empty_filter_fails_loudly() {
     );
 }
 
-/// Cut-through flavor, direction 1, liar backend: /tweaks is empty while the
-/// filter has items — ambiguous (could be all-dust), resolved by the
-/// /tweak-index cross-check, which here finds tweaks: the backend lied about
-/// its cut-through capability.
+/// Cut-through flavor, direction 1, indexed block whose SP-relevant tweaks
+/// are all cut away (already spent at tip, or below the dust limit): /tweaks
+/// is empty while the filter has items, and the /tweak-index cross-check
+/// finds the block's tweaks. This is the rig's block-554 shape (`t_addefa49`):
+/// a HEALTHY backend, which must scan clean instead of fail-fast.
 #[tokio::test]
-async fn cutthrough_empty_cross_check_catches_capability_liar() {
+async fn cutthrough_cutaway_block_with_indexed_tweaks_scans_clean() {
     let routes = consistency_routes(
         cutthrough_info_body(),
         "[]",
         format!("[\"{TWEAK}\"]").as_str(),
-        "02",
+        "01",
     );
+    let (items, requests) = scan_one_block(routes).await;
+    let block = items[0]
+        .as_ref()
+        .unwrap_or_else(|e| panic!("indexed block must scan clean: {e:#}"));
+    assert_eq!(
+        block.tweaks().len(),
+        0,
+        "cut-through legitimately serves no tweaks here"
+    );
+    assert!(
+        requests.iter().any(|r| r.starts_with("/tweak-index")),
+        "the /tweak-index cross-check must have been consulted; requests: {requests:?}"
+    );
+}
+
+/// Cut-through flavor, direction 1, unindexed block: /tweaks is empty, the
+/// filter has items, and the /tweak-index cross-check is ALSO empty — the
+/// filter counts taproot outputs the index does not know about: the backend
+/// is lying about its capabilities and the scan must fail loudly.
+#[tokio::test]
+async fn cutthrough_unindexed_block_fails_loudly() {
+    let routes = consistency_routes(cutthrough_info_body(), "[]", "[]", "02");
     let (items, requests) = scan_one_block(routes).await;
     let err = items[0]
         .as_ref()
         .err()
-        .expect("empty /tweaks with non-empty filter must be cross-checked");
+        .expect("empty /tweak-index on a filter-covered block must fail");
     assert!(
         err.to_string().contains("backend lying about capabilities"),
         "unexpected error: {err:#}"
@@ -273,19 +296,80 @@ async fn cutthrough_empty_cross_check_catches_capability_liar() {
     );
 }
 
-/// Cut-through flavor, direction 1, honest all-dust block: /tweaks empty,
-/// filter has items, /tweak-index cross-check is empty too — every taproot
-/// output of the block is dust; this is legitimate and must NOT fail.
+/// /info body of a dust-filtered full-index server (no cut-through).
+fn dustfiltered_info_body() -> String {
+    "{\"network\":\"regtest\",\"height\":15167,\"tweaks_only\":false,\
+     \"tweaks_full_basic\":false,\"tweaks_full_with_dust_filter\":true,\
+     \"tweaks_cut_through_with_dust_filter\":false}"
+        .to_owned()
+}
+
+/// Full-index-with-dust flavor, direction 1, honest all-dust block: the
+/// dust-filtered /tweak-index is empty while the filter has items, but the
+/// UNFILTERED cross-check finds the block's tweaks — every output is below
+/// the dust limit; legitimate, must scan clean.
 #[tokio::test]
-async fn cutthrough_all_dust_block_is_legitimate() {
-    let routes = consistency_routes(cutthrough_info_body(), "[]", "[]", "02");
-    let (items, _requests) = scan_one_block(routes).await;
+async fn dustfiltered_all_dust_block_with_indexed_tweaks_scans_clean() {
+    let routes = vec![
+        ("/info", Route::Static(200, dustfiltered_info_body())),
+        (
+            "/tweak-index",
+            Route::ByDustLimit {
+                with_dust_limit: "[]".to_owned(),
+                without_dust_limit: format!("[\"{TWEAK}\"]"),
+            },
+        ),
+        (
+            "/filter/new-utxos",
+            Route::Static(200, filter_body_with_data("01")),
+        ),
+        (
+            "/filter/spent",
+            Route::Static(200, filter_body_with_data("01")),
+        ),
+    ];
+    let (items, requests) = scan_one_block(routes).await;
     let block = items[0]
         .as_ref()
         .unwrap_or_else(|e| panic!("all-dust block must scan clean: {e:#}"));
-    assert_eq!(
-        block.tweaks().len(),
-        0,
-        "no tweaks expected for all-dust block"
+    assert_eq!(block.tweaks().len(), 0, "no tweaks for all-dust block");
+    assert!(
+        requests.iter().any(|r| r.starts_with("/tweak-index")),
+        "the unfiltered /tweak-index cross-check must have been consulted; requests: {requests:?}"
+    );
+}
+
+/// Full-index-with-dust flavor, direction 1, unindexed block: both the
+/// dust-filtered and the unfiltered /tweak-index are empty while the filter
+/// has items — the filter counts outputs the index does not know about: the
+/// backend is lying about its capabilities.
+#[tokio::test]
+async fn dustfiltered_unindexed_block_fails_loudly() {
+    let routes = vec![
+        ("/info", Route::Static(200, dustfiltered_info_body())),
+        (
+            "/tweak-index",
+            Route::ByDustLimit {
+                with_dust_limit: "[]".to_owned(),
+                without_dust_limit: "[]".to_owned(),
+            },
+        ),
+        (
+            "/filter/new-utxos",
+            Route::Static(200, filter_body_with_data("02")),
+        ),
+        (
+            "/filter/spent",
+            Route::Static(200, filter_body_with_data("02")),
+        ),
+    ];
+    let (items, _requests) = scan_one_block(routes).await;
+    let err = items[0]
+        .as_ref()
+        .err()
+        .expect("unindexed block must fail loudly");
+    assert!(
+        err.to_string().contains("backend lying about capabilities"),
+        "unexpected error: {err:#}"
     );
 }

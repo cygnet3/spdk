@@ -17,6 +17,14 @@ pub enum Route {
     /// request target carries a `dustLimit=` query, otherwise 200 with the
     /// given body. Mirrors the blindbit-regtest build on the rig.
     DustLimitRejected(String),
+    /// Dust-limit-aware static pair: requests carrying a `dustLimit=` query
+    /// get `with_dust_limit`, bare requests get `without_dust_limit`.
+    /// Lets one route discriminate the dust-filtered index fetch from the
+    /// unfiltered cross-check fetch.
+    ByDustLimit {
+        with_dust_limit: String,
+        without_dust_limit: String,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -93,6 +101,19 @@ fn handle(mut stream: TcpStream, state: &Recording, routes: &[(String, Route)]) 
                 )
             } else {
                 (200, ok_body.clone())
+            }
+        }
+        Some((
+            _,
+            Route::ByDustLimit {
+                with_dust_limit,
+                without_dust_limit,
+            },
+        )) => {
+            if target.contains("dustLimit=") {
+                (200, with_dust_limit.clone())
+            } else {
+                (200, without_dust_limit.clone())
             }
         }
         None => (404, "{\"error\":\"not found\"}".to_owned()),
