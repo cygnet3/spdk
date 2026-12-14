@@ -786,7 +786,7 @@ mod tests {
             pick_utxos_for_fee_rate(&utxos, &[payment], test_fee_rate()).expect("selection");
         let selection = selection_by_strategy(&selections, Strategy::LowestFee);
 
-        assert!(!selection.selected_utxos().is_empty());
+        assert_ne!(selection.selected_utxos(), []);
         assert!(selection.selected_utxos().len() <= utxos.len());
         assert_selection_balances(&utxos, selection, 150_000);
         let min_change = TR_DUST_RELAY_MIN_VALUE * 2;

@@ -290,7 +290,7 @@ mod tests {
                 assert_eq!(k.spend_key, key.spend_key);
                 assert_eq!(k.network, SpNetwork::Mainnet);
             }
-            _ => panic!("Expected SpKey::Scan"),
+            SpKey::Spend(_) => panic!("Expected SpKey::Scan"),
         }
         // Display roundtrip
         assert_eq!(decoded.to_string(), encoded);
@@ -313,7 +313,7 @@ mod tests {
                 assert_eq!(k.spend_key, key.spend_key);
                 assert_eq!(k.network, SpNetwork::Mainnet);
             }
-            _ => panic!("Expected SpKey::Spend"),
+            SpKey::Scan(_) => panic!("Expected SpKey::Spend"),
         }
         assert_eq!(decoded.to_string(), encoded);
     }
@@ -351,7 +351,7 @@ mod tests {
         let err = SpKey::from_str("badhrp1qqqqqqqqqqqqqqqqqqqq").unwrap_err();
         match err {
             SpKeyError::InvalidHrp(_) | SpKeyError::Bech32(_) => {}
-            e => panic!("Expected InvalidHrp or Bech32 error, got {:?}", e),
+            e => panic!("Expected InvalidHrp or Bech32 error, got {e:?}"),
         }
     }
 }

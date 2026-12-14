@@ -179,7 +179,7 @@ mod tests {
         let codes = parse_sp(uri.sp()).unwrap();
         assert_eq!(codes.len(), 1);
         assert_eq!(codes[0].network(), Network::Mainnet);
-        assert!(uri.extensions().tsp().is_empty());
+        assert_eq!(uri.extensions().tsp(), []);
     }
 
     #[test]
@@ -189,7 +189,7 @@ mod tests {
         let codes = parse_tsp(uri.extensions().tsp()).unwrap();
         assert_eq!(codes.len(), 1);
         assert_eq!(codes[0].network(), Network::Testnet);
-        assert!(uri.sp().is_empty());
+        assert_eq!(uri.sp(), []);
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
         let codes = parse_tsp(uri.extensions().tsp()).unwrap();
         assert_eq!(codes.len(), 1);
         assert_eq!(codes[0].network(), Network::Regtest);
-        assert!(uri.sp().is_empty());
+        assert_eq!(uri.sp(), []);
     }
 
     #[test]
@@ -247,7 +247,7 @@ mod tests {
         let sp = make_sp_code(Network::Mainnet).to_string();
         // `sprt` is not handled; unknown non-required params go to `custom`.
         let uri = parse(&format!("bitcoin:?sp={sp}&sprt={regtest}"));
-        assert!(uri.extensions().tsp().is_empty());
+        assert_eq!(uri.extensions().tsp(), []);
         assert!(uri.custom().contains_key("sprt"));
         assert_eq!(parse_sp(uri.sp()).unwrap().len(), 1);
     }
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn empty_slots() {
         let uri = parse("bitcoin:?bc=bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
-        assert!(parse_sp(uri.sp()).unwrap().is_empty());
-        assert!(parse_tsp(uri.extensions().tsp()).unwrap().is_empty());
+        assert_eq!(parse_sp(uri.sp()).unwrap(), vec![]);
+        assert_eq!(parse_tsp(uri.extensions().tsp()).unwrap(), vec![]);
     }
 }
