@@ -20,8 +20,8 @@ pub struct MockChainBackend {}
 
 #[async_trait]
 impl ChainBackend for MockChainBackend {
-    fn get_block_data_for_range(
-        &self,
+    async fn get_block_data_for_range(
+        &mut self,
         range: RangeInclusive<Height>,
         _dust_limit: Amount,
         _with_cutthrough: bool,

@@ -69,19 +69,16 @@ impl Scanner for SpScanner {
         let b_scan = self.b_scan;
         let sp_receiver = self.sp_receiver;
 
-        // get block data stream
-        let block_data_stream =
-            self.backend
-                .get_block_data_for_range(range, dust_limit, with_cutthrough);
-
-        let backend = self.backend;
+        let mut backend = self.backend;
         let owned_outpoints = self.owned_outpoints;
 
         let keep_scanning = self.keep_scanning;
 
         task::spawn(async move {
             match process_block_data_stream(
-                block_data_stream,
+                backend
+                    .get_block_data_for_range(range, dust_limit, with_cutthrough)
+                    .await,
                 backend,
                 tx,
                 b_scan,
